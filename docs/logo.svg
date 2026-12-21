@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="AI Rewriter">
+  <defs>
+    <linearGradient id="g" x1="8" y1="8" x2="248" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8870ff"/>
+      <stop offset="1" stop-color="#3912ff"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 8 Q152 104 248 128 Q152 152 128 248 Q104 152 8 128 Q104 104 128 8Z" fill="url(#g)"/>
+</svg>

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Rewriter</title>
+<meta name="description" content="A tiny bar above your Windows taskbar that rewrites what you're typing, in place.">
+<link rel="icon" href="logo.svg">
+<style>
+:root{--bg:#0d0e11;--fg:#e8eaee;--mut:#a3a9b5;--acc:#4cc2ff;--on:#06121a;--card:#161820;--line:#272a33}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--fg:#15171c;--mut:#4d5360;--acc:#0067c0;--on:#fff;--card:#fff;--line:#dde0e6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,"Segoe UI",sans-serif}
+main{max-width:880px;margin:0 auto;padding:72px 20px 96px}
+img.logo{width:72px;height:72px}
+h1{font-size:clamp(2.2rem,6vw,3.4rem);line-height:1.05;margin:20px 0 12px;letter-spacing:-.03em}
+p.lead{font-size:1.2rem;color:var(--mut);max-width:34em;margin:0 0 28px}
+.btn{display:inline-block;background:var(--acc);color:var(--on);font-weight:600;padding:13px 22px;border-radius:10px;text-decoration:none}
+.btn.alt{background:transparent;color:var(--fg);border:1px solid var(--line);margin-left:8px}
+.hero{margin:48px 0 0;width:100%;border-radius:12px;border:1px solid var(--line)}
+h2{margin:56px 0 12px;font-size:1.4rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.card b{display:block;margin-bottom:4px}
+.card span{color:var(--mut)}
+small{color:var(--mut)}
+a{color:var(--acc)}
+code{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="logo.svg" alt="">
+  <h1>AI Rewriter</h1>
+  <p class="lead">A tiny bar above your taskbar. Hover it, pick a style, and the text you were typing is rewritten in place.</p>
+  <p>
+    <a class="btn" id="dl" href="https://github.com">Download for Windows</a>
+    <a class="btn alt" id="gh" href="https://github.com">View on GitHub</a>
+  </p>
+  <p><small>Windows 10 and 11 · about 1.4 MB · installs for your user, no admin rights. The installer is unsigned, so SmartScreen may ask you to choose “More info, Run anyway”.</small></p>
+  <img class="hero" src="bar-dark.png" alt="The AI Rewriter bar above the Windows taskbar">
+
+  <h2>Why you might like it</h2>
+  <div class="grid">
+    <div class="card"><b>Follows your accent colour</b><span>Bar, tray icon and settings re-tint with Windows, in light and dark.</span></div>
+    <div class="card"><b>Six styles</b><span>Rewrite, Professional, Casual, Polite, Shorter, Fix. <code>Ctrl+Z</code> undoes it.</span></div>
+    <div class="card"><b>Pick your AI</b><span>Gemini (free tier), OpenAI, Anthropic, or a local model such as Ollama.</span></div>
+    <div class="card"><b>Private by design</b><span>No keyboard hook. Only the text you rewrite is sent, only to the provider you chose.</span></div>
+    <div class="card"><b>Stays out of the way</b><span>A click-through line when idle. Pauses in fullscreen apps and games.</span></div>
+    <div class="card"><b>Tiny</b><span>Native Rust. No Python or Qt runtime to install.</span></div>
+  </div>
+
+  <h2>Shortcuts</h2>
+  <p><code>Ctrl+Shift+Space</code> open the bar · <code>Ctrl+Shift+R</code> repeat the last rewrite</p>
+</main>
+<script>
+// On GitHub Pages (owner.github.io/repo) point the buttons at this repo's releases.
+(function(){
+  var m=location.hostname.match(/^([^.]+)\.github\.io$/), r=location.pathname.split('/')[1];
+  if(!m||!r) return;
+  var repo="https://github.com/"+m[1]+"/"+r;
+  document.getElementById('dl').href=repo+"/releases/latest";
+  document.getElementById('gh').href=repo;
+})();
+</script>
+</body>
+</html>
