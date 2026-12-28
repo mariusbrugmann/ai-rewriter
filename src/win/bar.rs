@@ -232,6 +232,7 @@ impl Bar {
 
     pub fn set_busy(&mut self) {
         self.kill_idle_timer();
+        self.peek_until = 0.0; // don't pop open again when this is done
         self.go(Mode::Busy);
     }
     pub fn set_done(&mut self) {

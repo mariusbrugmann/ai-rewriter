@@ -1,0 +1,26 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: choco install nsis -y --no-progress
+      - name: Installer and portable exe
+        shell: bash
+        run: |
+          V="${TAG#v}"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -DVERSION="$V" installer/ai-rewriter.nsi
+          cp target/release/ai-rewriter.exe "AI-Rewriter-Portable-$V.exe"
+          gh release create "$TAG" --title "AI Rewriter $V" --generate-notes "AI-Rewriter-Setup-$V.exe" "AI-Rewriter-Portable-$V.exe"

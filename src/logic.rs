@@ -119,6 +119,8 @@ pub const VK_CONTROL: u16 = 17;
 pub const VK_MENU: u16 = 18;
 pub const VK_SPACE: u16 = 32;
 pub const VK_END: u16 = 35;
+pub const VK_LEFT: u16 = 37;
+pub const VK_RIGHT: u16 = 39;
 pub const VK_LWIN: u16 = 91;
 pub const VK_RWIN: u16 = 92;
 pub const VK_LCONTROL: u16 = 162;
@@ -180,6 +182,52 @@ impl KeyPoller {
             })
             .collect()
     }
+}
+
+// ───────────────────────────── undo ─────────────────────────────
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Activity {
+    None,
+    /// Clicked or moved the caret: the text is still the same, its position may not be.
+    Moved,
+    /// Changed the text: from here on Ctrl+Z belongs to the app alone.
+    Edited,
+}
+
+/// What the user did since the rewrite, from one look at the key state.
+pub fn undo_activity(read: &dyn Fn(u16) -> bool) -> Activity {
+    let shortcut = typing_blocked(read);
+    let edits = |vk: u16| match vk {
+        VK_BACK | VK_RETURN | 9 | 45 | 46 => true,
+        // Ctrl+Z is the point, Ctrl+C and Ctrl+A change nothing
+        _ if shortcut && matches!(vk as u8, b'Z' | b'C' | b'A') => false,
+        _ => is_char_key(vk),
+    };
+    if (8u16..=255).any(|vk| edits(vk) && read(vk)) {
+        return Activity::Edited;
+    }
+    // mouse buttons, page up/down, end, home, arrows, Ctrl+A
+    if [1u16, 2, 4].into_iter().chain(33..=40).any(read) || (shortcut && read(b'A' as u16)) {
+        return Activity::Moved;
+    }
+    Activity::None
+}
+
+pub fn to_lf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+/// Windows' own line endings; classic text boxes show nothing at a bare `\n`.
+pub fn to_crlf(s: &str) -> String {
+    to_lf(s).replace('\n', "\r\n")
+}
+/// Same text, whatever the line endings and trailing blank an app adds when copying.
+pub fn same_text(a: &str, b: &str) -> bool {
+    to_lf(a).trim_end() == to_lf(b).trim_end()
+}
+/// Roughly how many arrow-key presses it takes to cross `s`.
+pub fn caret_steps(s: &str) -> usize {
+    to_lf(s).chars().filter(|c| !matches!(*c as u32, 0x300..=0x36F | 0x200D | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF)).count()
 }
 
 // ───────────────────────────── shortcuts ─────────────────────────────
@@ -311,6 +359,30 @@ mod tests {
         for _ in 0..20 { w.char(201.0); }
         assert!(!w.ready(230.0, 15));
         assert!(w.ready(300.0, 15));
+    }
+
+    #[test]
+    fn typing_after_a_rewrite_hands_ctrl_z_back_to_the_app() {
+        let with = |keys: &'static [u16]| undo_activity(&move |vk| keys.contains(&vk));
+        assert_eq!(with(&[]), Activity::None);
+        assert_eq!(with(&[VK_CONTROL, VK_LCONTROL]), Activity::None);
+        assert_eq!(with(&[VK_CONTROL, VK_LCONTROL, b'Z' as u16]), Activity::None);
+        assert_eq!(with(&[VK_CONTROL, VK_LCONTROL, b'C' as u16]), Activity::None);
+        assert_eq!(with(&[1]), Activity::Moved, "mouse click");
+        assert_eq!(with(&[VK_LEFT]), Activity::Moved);
+        assert_eq!(with(&[b'Z' as u16]), Activity::Edited, "a plain z is typing");
+        assert_eq!(with(&[VK_BACK]), Activity::Edited);
+        assert_eq!(with(&[VK_CONTROL, VK_LCONTROL, b'V' as u16]), Activity::Edited);
+    }
+
+    #[test]
+    fn text_comparison_and_line_endings() {
+        assert_eq!(to_crlf("a\nb\r\nc\rd"), "a\r\nb\r\nc\r\nd");
+        assert!(same_text("a\r\nb\r\n", "a\nb"));
+        assert!(!same_text("a b", "a  b"));
+        assert!(!same_text(" a", "a"));
+        assert_eq!(caret_steps("a\r\nb"), 3);
+        assert_eq!(caret_steps("e\u{301}\u{1F44D}\u{1F3FD}"), 2);
     }
 
     #[test]

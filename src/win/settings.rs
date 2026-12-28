@@ -34,7 +34,7 @@ const ROW_H: f32 = 38.0;
 const FOOT_H: f32 = 112.0;
 
 static SAVED: Mutex<Option<(Config, bool, bool)>> = Mutex::new(None);
-static TEST: Mutex<Option<(bool, String)>> = Mutex::new(None);
+static TEST: Mutex<Option<(u32, bool, String)>> = Mutex::new(None);
 
 pub fn take_saved() -> Option<(Config, bool, bool)> {
     SAVED.lock().unwrap().take()
@@ -120,6 +120,9 @@ struct St {
     editing: Option<Item>,
     mask: bool,
     result: (String, u8), // text, 0 muted / 1 ok / 2 bad
+    test_no: u32,         // a result only counts for the settings it was started with
+    startup_was: bool,
+    mouse: (i32, i32),
 }
 thread_local! {
     static ST: RefCell<Option<St>> = const { RefCell::new(None) };
@@ -190,6 +193,25 @@ impl St {
         self.rows_top() + ROW_H * ALL.len() as f32 + FOOT_H
     }
 
+    fn clear_result(&mut self) {
+        self.result = (String::new(), 0);
+        self.test_no += 1;
+    }
+
+    fn make_fonts(&mut self) {
+        let s = self.scale;
+        unsafe {
+            for f in [self.font, self.font_small, self.font_val, self.font_hint] {
+                let _ = DeleteObject(f.into());
+            }
+        }
+        self.font = mkfont(w!("Segoe UI"), (14.0 * s) as i32, 400);
+        self.font_small = mkfont(w!("Segoe UI"), (12.0 * s) as i32, 400);
+        self.font_val = mkfont(w!("Consolas"), (13.0 * s) as i32, 400);
+        self.font_hint = mkfont(w!("Consolas"), (11.0 * s) as i32, 400);
+        self.star = Some(crate::logo::render((18.0 * s) as u32, self.pal.accent));
+    }
+
     fn rebuild_brushes(&mut self) {
         unsafe {
             let _ = DeleteObject(self.bg.into());
@@ -225,16 +247,66 @@ pub fn focus(h: isize) {
     }
 }
 
+/// The window uses the *apps* theme (light/dark), the bar uses the taskbar's.
+fn apps_palette(p: &Palette) -> Palette {
+    let dark = super::accent::apps_are_dark();
+    if dark == p.dark { *p } else { crate::theme::palette(p.accent_raw, dark) }
+}
+
 pub fn retheme(h: isize, p: &Palette) {
+    let pal = apps_palette(p);
+    if with_st(|s| s.pal == pal).unwrap_or(true) {
+        return;
+    }
     with_st(|s| {
-        s.pal = *p;
-        s.star = Some(crate::logo::render((18.0 * s.scale) as u32, p.accent));
+        s.pal = pal;
+        s.star = Some(crate::logo::render((18.0 * s.scale) as u32, pal.accent));
         s.rebuild_brushes();
         s.apply_window_theme();
     });
+    set_icons(h);
     unsafe {
         let _ = RedrawWindow(Some(hwnd(h)), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
+}
+
+fn set_icons(h: isize) {
+    let Some((s, accent)) = with_st(|s| (s.scale, s.pal.accent_raw)) else { return };
+    let small = make_icon((16.0 * s).round() as u32, accent);
+    let big = make_icon((32.0 * s).round() as u32, accent);
+    send(hwnd(h), WM_SETICON, 0, small.0 as isize);
+    send(hwnd(h), WM_SETICON, 1, big.0 as isize);
+    if let Some(old) = with_st(|s| std::mem::replace(&mut s.icons, (small.0 as isize, big.0 as isize))) {
+        unsafe {
+            let _ = DestroyIcon(HICON(old.0 as *mut _));
+            let _ = DestroyIcon(HICON(old.1 as *mut _));
+        }
+    }
+}
+
+/// Moved to a monitor with another scale: lay everything out again at that size.
+fn rescale(h: HWND, dpi: u32, to: RECT) {
+    if with_st(|s| s.editing.is_some()).unwrap_or(false) {
+        end_edit(true);
+    }
+    let Some((s, top, font)) = with_st(|st| {
+        st.scale = dpi as f32 / 96.0;
+        st.make_fonts();
+        (st.scale, st.banner_h(), st.font_val)
+    }) else {
+        return;
+    };
+    let px = |v: f32| (v * s) as i32;
+    unsafe {
+        let search = ctrl(ID_SEARCH);
+        for e in [search, ctrl(ID_INLINE)] {
+            send(e, WM_SETFONT, font.0 as usize, 1);
+        }
+        let _ = SetWindowPos(search, None, px(M + 20.0), px(top + 14.0), px(W - 2.0 * M - 20.0), px(20.0), SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(h, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    set_icons(h.0 as isize);
+    repaint();
 }
 
 fn mkfont(face: PCWSTR, height_px: i32, weight: i32) -> HFONT {
@@ -246,25 +318,25 @@ fn send(h: HWND, msg: u32, w: usize, l: isize) -> LRESULT {
 }
 
 pub fn open(cfg: &Config, welcome: bool, controller: isize, pal: &Palette) -> Option<isize> {
-    // The window uses the *apps* theme (light/dark), the bar uses the taskbar's.
-    let mut pal = *pal;
-    if super::accent::apps_are_dark() != pal.dark {
-        pal = crate::theme::palette(pal.accent_raw, super::accent::apps_are_dark());
-    }
+    let pal = apps_palette(pal);
     unsafe {
         let hinst = HINSTANCE(GetModuleHandleW(None).ok()?.0);
         let class = w!("AIRewriterSettings");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hinst, lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).ok()?, ..Default::default() };
         RegisterClassW(&wc);
+        // Create it on the monitor it will be shown on, so its scale is right from the start.
+        let mut cur = POINT::default();
+        let _ = GetCursorPos(&mut cur);
+        let (work, _) = work_area_at(cur);
         let h = CreateWindowExW(
             WS_EX_TOPMOST, class, w!("AI Rewriter - Settings"),
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
-            CW_USEDEFAULT, CW_USEDEFAULT, 500, 600, None, None, Some(hinst), None,
+            work.left, work.top, 500, 600, None, None, Some(hinst), None,
         ).ok()?;
         let dpi = GetDpiForWindow(h).max(96);
         let s = dpi as f32 / 96.0;
         let provider = if core::provider(&cfg.provider).is_some() { cfg.provider.clone() } else { "gemini".to_string() };
-        let st = St {
+        let mut st = St {
             hwnd: h.0 as isize,
             controller,
             base: cfg.clone(),
@@ -277,14 +349,14 @@ pub fn open(cfg: &Config, welcome: bool, controller: isize, pal: &Palette) -> Op
             startup: get_startup(),
             min_chars: cfg.min_chars,
             local_url: cfg.local_url.clone(),
-            star: Some(crate::logo::render((18.0 * s) as u32, pal.accent)),
+            star: None,
             icons: (0, 0),
             pal,
             scale: s,
-            font: mkfont(w!("Segoe UI"), (14.0 * s) as i32, 400),
-            font_small: mkfont(w!("Segoe UI"), (12.0 * s) as i32, 400),
-            font_val: mkfont(w!("Consolas"), (13.0 * s) as i32, 400),
-            font_hint: mkfont(w!("Consolas"), (11.0 * s) as i32, 400),
+            font: HFONT::default(),
+            font_small: HFONT::default(),
+            font_val: HFONT::default(),
+            font_hint: HFONT::default(),
             bg: CreateSolidBrush(rgb(pal.bg)),
             field: CreateSolidBrush(rgb(pal.surface_alt)),
             query: String::new(),
@@ -292,7 +364,11 @@ pub fn open(cfg: &Config, welcome: bool, controller: isize, pal: &Palette) -> Op
             editing: None,
             mask: true,
             result: (String::new(), 0),
+            test_no: 0,
+            startup_was: get_startup(),
+            mouse: (i32::MIN, 0),
         };
+        st.make_fonts();
         let (font_val, client_h) = (st.font_val, st.client_h());
         ST.with(|x| *x.borrow_mut() = Some(st));
 
@@ -312,17 +388,9 @@ pub fn open(cfg: &Config, welcome: bool, controller: isize, pal: &Palette) -> Op
         let mut r = RECT { left: 0, top: 0, right: (W * s) as i32, bottom: (client_h * s) as i32 };
         let _ = AdjustWindowRectExForDpi(&mut r, WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WS_EX_TOPMOST, dpi);
         let (ww, wh) = (r.right - r.left, r.bottom - r.top);
-        let mut cur = POINT::default();
-        let _ = GetCursorPos(&mut cur);
-        let (work, _) = work_area_at(cur);
-        let (x, y) = (work.left + ((work.right - work.left) - ww) / 2, work.top + ((work.bottom - work.top) - wh) / 2);
+        let (x, y) = (work.left + ((work.right - work.left) - ww) / 2, work.top + (((work.bottom - work.top) - wh) / 2).max(0));
         let _ = SetWindowPos(h, None, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
-        let accent = with_st(|s| s.pal.accent_raw).unwrap_or(pal.accent_raw);
-        let small = make_icon((16.0 * s).round() as u32, accent);
-        let big = make_icon((32.0 * s).round() as u32, accent);
-        send(h, WM_SETICON, 0, small.0 as isize);
-        send(h, WM_SETICON, 1, big.0 as isize);
-        with_st(|s| s.icons = (small.0 as isize, big.0 as isize));
+        set_icons(h.0 as isize);
         with_st(|s| s.apply_window_theme());
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
@@ -360,7 +428,7 @@ fn set_text(id: i32, t: &str) {
     }
 }
 fn repaint() {
-    let h = with_st(|s| s.hwnd).unwrap_or(0);
+    let Some(h) = with_st(|s| s.hwnd) else { return }; // window 0 would mean the whole desktop
     unsafe {
         let _ = InvalidateRect(Some(hwnd(h)), None, false);
     }
@@ -370,7 +438,7 @@ fn repaint() {
 
 unsafe extern "system" fn edit_sub(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, kind: usize) -> LRESULT {
     unsafe {
-        let ctrl_down = GetKeyState(0x11) < 0;
+        let ctrl_down = GetKeyState(0x11) < 0 && GetKeyState(0x12) >= 0; // AltGr also says Ctrl
         let shift_down = GetKeyState(0x10) < 0;
         match msg {
             WM_GETDLGCODE => return LRESULT(0x0004 | 0x0008 | 0x0080), // WANTALLKEYS | HASSETSEL | WANTCHARS
@@ -382,6 +450,10 @@ unsafe extern "system" fn edit_sub(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i
                     (_, 0x53) | (0, 0x54) | (1, 0x48) => ctrl_down,
                     _ => false,
                 };
+                let held = lp.0 & (1 << 30) != 0;
+                if wanted && held && matches!(vk, 0x0D | 0x53 | 0x54) {
+                    return LRESULT(0); // holding the key down is one press
+                }
                 if wanted {
                     let flags = (ctrl_down as isize) | (shift_down as isize) << 1 | (kind as isize) << 8;
                     if let Ok(p) = GetParent(h) {
@@ -425,12 +497,13 @@ fn clamp_sel() {
 
 fn activate() {
     let Some(it) = with_st(|s| s.selected()).flatten() else { return };
+    let filtered = with_st(|s| !s.query.trim().is_empty()).unwrap_or(false);
     match it {
         Item::Provider => {
             with_st(|s| {
                 let i = core::PROVIDERS.iter().position(|p| p.id == s.provider).unwrap_or(0);
                 s.provider = core::PROVIDERS[(i + 1) % core::PROVIDERS.len()].id.to_string();
-                s.result = (String::new(), 0);
+                s.clear_result();
             });
         }
         Item::ServerUrl | Item::ApiKey | Item::Model | Item::MinChars => begin_edit(it),
@@ -449,9 +522,25 @@ fn activate() {
             with_st(|s| s.startup = !s.startup);
         }
         Item::Test => test_connection(),
-        Item::Save => save(),
+        Item::Save => return save(),
+    }
+    if filtered {
+        keep_selected(it);
     }
     repaint();
+}
+
+/// Changing a value can change what a search matches. Stay on the row that was used.
+fn keep_selected(it: Item) {
+    if with_st(|s| !s.visible().contains(&it)).unwrap_or(false) {
+        set_text(ID_SEARCH, "");
+    }
+    with_st(|s| {
+        if let Some(i) = s.visible().iter().position(|x| *x == it) {
+            s.sel = i;
+        }
+    });
+    clamp_sel();
 }
 
 fn begin_edit(it: Item) {
@@ -512,10 +601,11 @@ fn end_edit(commit: bool) {
                 }
                 _ => {}
             }
-            s.result = (String::new(), 0);
+            s.clear_result();
         }
         s.editing = None;
     });
+    keep_selected(it);
     unsafe {
         let _ = ShowWindow(ctrl(ID_INLINE), SW_HIDE);
         let _ = SetFocus(Some(ctrl(ID_SEARCH)));
@@ -547,15 +637,16 @@ fn build_cfg() -> Config {
 
 fn test_connection() {
     let cfg = build_cfg();
-    let me = with_st(|s| {
+    let (me, no) = with_st(|s| {
+        s.clear_result();
         s.result = ("Testing...".into(), 0);
-        s.hwnd
+        (s.hwnd, s.test_no)
     })
-    .unwrap_or(0);
+    .unwrap_or((0, 0));
     std::thread::spawn(move || {
         let r = match Client::new().rewrite("this are a test sentense", "fix", &cfg) {
-            Ok(t) => (true, t),
-            Err(e) => (false, e.message),
+            Ok(t) => (no, true, t),
+            Err(e) => (no, false, e.message),
         };
         *TEST.lock().unwrap() = Some(r);
         unsafe {
@@ -571,6 +662,23 @@ fn save() {
     unsafe {
         let _ = PostMessageW(Some(hwnd(ctl)), WM_SAVE, WPARAM(0), LPARAM(0));
         let _ = DestroyWindow(hwnd(h));
+    }
+}
+
+/// Esc or the X: don't lose changes (a pasted key, say) without asking.
+fn close(h: HWND) {
+    let cfg = build_cfg();
+    let dirty = with_st(|s| cfg != s.base || s.startup != s.startup_was).unwrap_or(false);
+    if dirty {
+        let r = unsafe { MessageBoxW(Some(h), w!("Save your changes?"), w!("AI Rewriter"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST) };
+        match r {
+            IDYES => return save(),
+            IDNO => {}
+            _ => return,
+        }
+    }
+    unsafe {
+        let _ = DestroyWindow(h);
     }
 }
 
@@ -626,7 +734,7 @@ fn make_icon(size: u32, accent: Rgb) -> HICON {
         let c = px.demultiply();
         xor.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
     }
-    let and = vec![0u8; (size * size / 8) as usize];
+    let and = vec![0u8; (size.div_ceil(16) * 2 * size) as usize]; // rows are padded to 16 bits
     unsafe {
         let hinst = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
         CreateIcon(Some(hinst), size as i32, size as i32, 1, 32, and.as_ptr(), xor.as_ptr()).unwrap_or_default()
@@ -745,9 +853,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+            let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
             let changed = with_st(|s| {
-                if s.editing.is_some() {
+                // Windows also reports a mouse that hasn't moved: that mustn't take the selection
+                if std::mem::replace(&mut s.mouse, (x, y as i32)) == (x, y as i32) || s.editing.is_some() {
                     return false;
                 }
                 let rel = y / s.scale - s.rows_top();
@@ -776,14 +885,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     return None;
                 }
                 let i = (rel / ROW_H) as usize;
-                (i < s.visible().len()).then_some(i)
+                s.visible().get(i).map(|it| (i, *it))
             })
             .flatten();
-            if let Some(i) = hit {
+            if let Some((i, it)) = hit {
                 if with_st(|s| s.editing.is_some()).unwrap_or(false) {
                     end_edit(true);
                 }
-                with_st(|s| s.sel = i);
+                with_st(|s| s.sel = s.visible().iter().position(|x| *x == it).unwrap_or(i));
                 activate();
             }
             LRESULT(0)
@@ -795,7 +904,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 match vk {
                     0x0D | 0x09 => end_edit(true),
                     0x1B => end_edit(false),
-                    0x48 if ctrl_down => {
+                    0x48 if ctrl_down && with_st(|s| s.editing) == Some(Some(Item::ApiKey)) => {
                         let on = with_st(|s| {
                             s.mask = !s.mask;
                             s.mask
@@ -815,7 +924,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     0x0D => activate(),
                     0x1B => {
                         if get_text(ID_SEARCH).is_empty() {
-                            unsafe { let _ = DestroyWindow(h); }
+                            close(h);
                         } else {
                             set_text(ID_SEARCH, "");
                         }
@@ -845,6 +954,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             LRESULT(r.unwrap_or(0))
         }
         WM_COMMAND => {
+            // clicking the search box finishes an open edit instead of forgetting it
+            if lo(wp) == ID_SEARCH && hi(wp) as u32 == 0x0100 /* EN_SETFOCUS */ && with_st(|s| s.editing.is_some()).unwrap_or(false) {
+                end_edit(true);
+            }
             if lo(wp) == ID_SEARCH && hi(wp) as u32 == 0x0300 /* EN_CHANGE */ {
                 let q = get_text(ID_SEARCH);
                 with_st(|s| {
@@ -857,14 +970,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             LRESULT(0)
         }
         WM_TEST_DONE => {
-            if let Some((ok, m)) = TEST.lock().unwrap().take() {
-                with_st(|s| s.result = (m, if ok { 1 } else { 2 }));
+            if let Some((no, ok, m)) = TEST.lock().unwrap().take() {
+                with_st(|s| {
+                    if no == s.test_no {
+                        s.result = (m, if ok { 1 } else { 2 });
+                    }
+                });
                 repaint();
             }
             LRESULT(0)
         }
         WM_CLOSE => {
-            unsafe { let _ = DestroyWindow(h); }
+            close(h);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            rescale(h, (wp.0 & 0xFFFF) as u32, unsafe { *(lp.0 as *const RECT) });
             LRESULT(0)
         }
         WM_DESTROY => {

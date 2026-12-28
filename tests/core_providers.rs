@@ -153,7 +153,7 @@ fn anthropic_request_shape() {
     assert_eq!(r.header("x-api-key"), Some("sk-test"));
     assert_eq!(r.header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(r.body["model"], "claude-haiku-5-5");
-    assert_eq!(r.body["max_tokens"], 4096);
+    assert_eq!(r.body["max_tokens"], 16_000);
     assert_eq!(r.body["messages"][0]["content"], "bad txt");
 
     let (base, _rx) = mock(vec![(200, r#"{"content":[{"type":"text","text":"cut"}],"stop_reason":"max_tokens"}"#.into())]);
@@ -165,6 +165,7 @@ fn http_errors_become_actionable_messages() {
     let cases: Vec<(u16, &str, &str)> = vec![
         (401, "{}", "Your API key was rejected. Check it in Settings."),
         (403, "{}", "Your API key was rejected. Check it in Settings."),
+        (403, r#"{"error":{"message":"Country not supported"}}"#, "The AI service refused the request. Country not supported"),
         (400, r#"{"error":{"message":"API key not valid. Please pass a valid API key."}}"#, "Your API key was rejected. Check it in Settings."),
         (404, "{}", "That model name wasn't found. Check the model in Settings."),
         (429, "{}", "Rate limit or quota reached for this API key. Wait a moment, or check your plan with the provider."),
@@ -220,6 +221,8 @@ fn clean_output_matches_python_behaviour() {
     assert_eq!(clean_output("\"hello\"", "\"orig\" text"), "\"hello\"", "original started with a quote");
     assert_eq!(clean_output("\"a\" and \"b\"", "x"), "\"a\" and \"b\"", "inner quote of same kind -> leave");
     assert_eq!(clean_output("\"", "x"), "\"");
+    assert_eq!(clean_output("\"hello\"", "\u{201c}orig\u{201d}"), "\"hello\"", "original was quoted in another style");
+    assert_eq!(clean_output("<think>\nhmm\n</think>\n\nhello", "x"), "hello");
     assert_eq!(clean_output("``` \nno\n```", "x"), "``` \nno\n```", "space after fence is not a language tag");
 }
 
@@ -271,6 +274,7 @@ fn config_round_trips_through_disk_in_the_python_file_format() {
     assert_eq!((py.provider.as_str(), py.min_chars, py.has_key()), ("openai", 20, true));
     std::fs::write(dir.join("config.json"), "{ broken json").unwrap();
     assert_eq!(load_config(), Config::default());
+    assert_eq!(std::fs::read_to_string(dir.join("config.broken.json")).unwrap(), "{ broken json", "a damaged file may hold API keys: keep it");
     log("hello log");
     assert!(std::fs::read_to_string(dir.join("log.txt")).unwrap().contains("hello log"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -300,4 +304,35 @@ fn local_server_down_gives_a_local_message() {
     cfg.local_url = "http://127.0.0.1:9/v1".into();
     let e = Client::new().rewrite("fix me pls", "fix", &cfg).unwrap_err();
     assert!(e.message.contains("local model server"), "{}", e.message);
+}
+
+#[test]
+fn spaces_and_line_breaks_around_a_highlight_survive() {
+    let (base, rx) = mock(vec![(200, r#"{"choices":[{"message":{"content":"Better"}}]}"#.into())]);
+    let out = client(&base).rewrite("  bettr \r\n", "fix", &cfg_for("openai")).unwrap();
+    assert_eq!(out, "  Better \r\n");
+    assert_eq!(rx.recv().unwrap().body["messages"][1]["content"], "bettr");
+}
+
+#[test]
+fn a_refusal_is_never_pasted() {
+    for (provider, body) in [
+        ("gemini", r#"{"candidates":[{"content":{"parts":[{"text":"I ca"}]},"finishReason":"SAFETY"}]}"#),
+        ("openai", r#"{"choices":[{"message":{"content":"I ca"},"finish_reason":"content_filter"}]}"#),
+        ("anthropic", r#"{"content":[{"type":"text","text":"I ca"}],"stop_reason":"refusal"}"#),
+    ] {
+        let (base, _rx) = mock(vec![(200, body.into())]);
+        let e = client(&base).rewrite("some text", "rewrite", &cfg_for(provider)).unwrap_err();
+        assert_eq!(e.message, "The AI declined to rewrite this text.", "{provider}");
+    }
+}
+
+#[test]
+fn local_address_may_omit_http_and_404_mentions_the_address() {
+    let (base, _rx) = mock(vec![(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#.into()), (404, "{}".into())]);
+    let mut cfg = Config::default();
+    cfg.provider = "local".into();
+    cfg.local_url = format!("{}/v1", base.trim_start_matches("http://"));
+    assert_eq!(client(&base).rewrite("some text", "fix", &cfg).unwrap(), "ok");
+    assert!(client(&base).rewrite("some text", "fix", &cfg).unwrap_err().message.contains("address"));
 }
