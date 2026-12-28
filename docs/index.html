@@ -3,65 +3,133 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Rewriter</title>
-<meta name="description" content="A tiny bar above your Windows taskbar that rewrites what you're typing, in place.">
+<title>AI Rewriter for Windows</title>
+<meta name="description" content="A small bar above the Windows taskbar. Highlight text in any app, pick a style, and it is rewritten where it stands.">
+<meta property="og:title" content="AI Rewriter for Windows">
+<meta property="og:description" content="Highlight text in any app, pick a style, and it is rewritten where it stands.">
+<meta property="og:image" content="https://mariusbrugmann.github.io/ai-rewriter/social.png">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" href="logo.svg">
-<style>
-:root{--bg:#0d0e11;--fg:#e8eaee;--mut:#a3a9b5;--acc:#4cc2ff;--on:#06121a;--card:#161820;--line:#272a33}
-@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--fg:#15171c;--mut:#4d5360;--acc:#0067c0;--on:#fff;--card:#fff;--line:#dde0e6}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,"Segoe UI",sans-serif}
-main{max-width:880px;margin:0 auto;padding:72px 20px 96px}
-img.logo{width:72px;height:72px}
-h1{font-size:clamp(2.2rem,6vw,3.4rem);line-height:1.05;margin:20px 0 12px;letter-spacing:-.03em}
-p.lead{font-size:1.2rem;color:var(--mut);max-width:34em;margin:0 0 28px}
-.btn{display:inline-block;background:var(--acc);color:var(--on);font-weight:600;padding:13px 22px;border-radius:10px;text-decoration:none}
-.btn.alt{background:transparent;color:var(--fg);border:1px solid var(--line);margin-left:8px}
-.hero{margin:48px 0 0;width:100%;border-radius:12px;border:1px solid var(--line)}
-h2{margin:56px 0 12px;font-size:1.4rem}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
-.card b{display:block;margin-bottom:4px}
-.card span{color:var(--mut)}
-small{color:var(--mut)}
-a{color:var(--acc)}
-code{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
-</style>
+<link rel="preload" href="instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="gsap.min.js" defer></script>
+<script src="site.js" defer></script>
 </head>
 <body>
-<main>
-  <img class="logo" src="logo.svg" alt="">
-  <h1>AI Rewriter</h1>
-  <p class="lead">A tiny bar above your taskbar. Hover it, pick a style, and the text you were typing is rewritten in place.</p>
-  <p>
-    <a class="btn" id="dl" href="https://github.com">Download for Windows</a>
-    <a class="btn alt" id="gh" href="https://github.com">View on GitHub</a>
-  </p>
-  <p><small>Windows 10 and 11 · about 1.4 MB · installs for your user, no admin rights. The installer is unsigned, so SmartScreen may ask you to choose “More info, Run anyway”.</small></p>
-  <img class="hero" src="bar-dark.png" alt="The AI Rewriter bar above the Windows taskbar">
+<svg width="0" height="0" aria-hidden="true" class="defs"><symbol id="star" viewBox="0 0 256 256"><path d="M128 8 Q152 104 248 128 Q152 152 128 248 Q104 152 8 128 Q104 104 128 8Z" fill="currentColor"/></symbol></svg>
+<a class="skip" href="#try">Skip to the demo</a>
 
-  <h2>Why you might like it</h2>
-  <div class="grid">
-    <div class="card"><b>Follows your accent colour</b><span>Bar, tray icon and settings re-tint with Windows, in light and dark.</span></div>
-    <div class="card"><b>Six styles</b><span>Rewrite, Professional, Casual, Polite, Shorter, Fix. <code>Ctrl+Z</code> undoes it.</span></div>
-    <div class="card"><b>Pick your AI</b><span>Gemini (free tier), OpenAI, Anthropic, or a local model such as Ollama.</span></div>
-    <div class="card"><b>Private by design</b><span>No keyboard hook. Only the text you rewrite is sent, only to the provider you chose.</span></div>
-    <div class="card"><b>Stays out of the way</b><span>A click-through line when idle. Pauses in fullscreen apps and games.</span></div>
-    <div class="card"><b>Tiny</b><span>Native Rust. No Python or Qt runtime to install.</span></div>
+<header class="open">
+  <div class="film" id="film" role="img" aria-label="Animation: a sentence is highlighted in a message, the bar above the taskbar opens, Polite is clicked, the sentence is replaced, and Ctrl+Z brings the original back.">
+    <div class="stage" aria-hidden="true">
+      <div class="world">
+        <div class="wall"><svg class="big a"><use href="#star"/></svg><svg class="big b"><use href="#star"/></svg></div>
+        <div class="win">
+          <div class="winbar"><span>New message</span><i></i><i></i><i></i></div>
+          <div class="msg">
+            <p>hey can u send me the report today?</p>
+            <div class="swap"><p class="from"><span class="mark">i need it before the meeting, dont forget again</span></p><p class="to">I need it before the meeting, so I’d really appreciate it.</p></div>
+          </div>
+        </div>
+        <div class="keys"><kbd>Ctrl</kbd><kbd>Z</kbd></div>
+        <div class="task"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="pill" data-bar></div>
+        <svg class="cursor" viewBox="0 0 24 32"><path d="M2 2v23l6-5.5 4 9.5 4.4-1.9-4-9.2H21z" fill="#fff" stroke="#111" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </div>
+    </div>
   </div>
+  <button class="pause" id="pause" type="button" aria-label="Pause animation" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path class="p1" d="M4 2.5h2.8v11H4zM9.2 2.5H12v11H9.2z"/><path class="p2" d="M4.5 2.3v11.4L13.5 8z"/></svg></button>
+  <nav class="menu" aria-label="Main"><a class="home" href="#" rel="home"><svg><use href="#star"/></svg>AI Rewriter</a><a href="#try">Demo</a><a href="#providers">AI services</a><a href="https://github.com/mariusbrugmann/ai-rewriter">GitHub</a></nav>
+  <h1>Rewrite text where you typed it</h1>
+  <p class="lead">AI Rewriter is a small bar above the Windows taskbar. Highlight something in any app, pick a style, and the new version takes its place.</p>
+  <div class="act"><a class="btn" href="https://github.com/mariusbrugmann/ai-rewriter/releases/latest">Download for Windows</a></div>
+</header>
 
-  <h2>Shortcuts</h2>
-  <p><code>Ctrl+Shift+Space</code> open the bar · <code>Ctrl+Shift+R</code> repeat the last rewrite</p>
+<main>
+<section class="try" id="try">
+  <div class="say">
+    <h2>Try it on this message</h2>
+    <p>Click the sentences you want to change, then open the bar and pick a style. With nothing highlighted, the whole message is rewritten.</p>
+  </div>
+  <div class="desk" id="desk">
+    <div class="note" id="note" role="group" aria-label="Sample message. Each sentence can be highlighted."></div>
+    <div class="dock"><div class="pill" id="demo" data-bar></div></div>
+    <p class="status" id="status" role="status"></p>
+  </div>
+  <p class="fine">The answers here are written in advance, so nothing you do on this page is sent anywhere. The installed app asks the AI service you choose.</p>
+</section>
+
+<section class="undo">
+  <div class="keypair"><button type="button" id="undo" aria-label="Press Ctrl+Z"><kbd>Ctrl</kbd><kbd>Z</kbd></button></div>
+  <div>
+    <h2>Ctrl+Z brings your words back</h2>
+    <p>Some apps handle undo badly after a paste. So AI Rewriter keeps your original in memory until you type again. When you press Ctrl+Z it lets the app undo first, checks the text, and puts the original back if the app didn’t.</p>
+    <p class="sample" id="sample" aria-live="polite">Could you please send me the report today?</p>
+  </div>
+</section>
+
+<section class="tint">
+  <h2>It wears your Windows colour</h2>
+  <p>The bar, tray icon and settings take your accent colour and follow light or dark mode. If a colour would make text hard to read, its lightness is adjusted. Pick one and this page follows the same rules.</p>
+  <div class="swatches" id="swatches" role="radiogroup" aria-label="Accent colour"></div>
+  <div class="both"><div class="half dark" data-tone="dark"><div class="pill is-open" data-bar></div></div><div class="half light" data-tone="light"><div class="pill is-open" data-bar></div></div></div>
+</section>
+
+<section class="providers" id="providers">
+  <h2>Choose who does the rewriting</h2>
+  <p>You connect your own account, or run a model on your PC. The app itself has no account and no subscription.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Service</th><th scope="col">You need</th><th scope="col">Starts with</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Google Gemini</th><td>An API key. Google has a free tier.</td><td>gemini-3.5-flash-lite</td></tr>
+      <tr><th scope="row">OpenAI</th><td>An API key</td><td>gpt-4o-mini</td></tr>
+      <tr><th scope="row">Anthropic</th><td>An API key</td><td>claude-haiku-5-5</td></tr>
+      <tr><th scope="row">A model on your PC</th><td>Ollama, LM Studio or another OpenAI-compatible server</td><td>llama3.2</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="private">
+  <h2>What leaves your PC</h2>
+  <div class="read">
+    <p class="big">Only the text you ask it to rewrite, and only to the service you picked.</p>
+    <p>With a local model, not even that.</p>
+    <p>There is no keyboard hook. To know when to pulse, the bar counts key presses without looking at which letters they are. Turn the pulse off and it stops counting.</p>
+    <p>Your API key is saved as plain text in your own config file. What you had copied before is put back afterwards. The rewritten text is marked so Windows clipboard history skips it, but your original may still show up there, because the other app copies it.</p>
+  </div>
+</section>
+
+<section class="settings">
+  <div class="panel" id="panel"></div>
+  <div class="say">
+    <h2>Every setting in one list</h2>
+    <p>Search it, or move with the arrow keys and press Enter. This copy works: try typing “game”.</p>
+  </div>
+</section>
+
+<section class="away">
+  <h2>Quiet until you need it</h2>
+  <div class="idle dark"><div class="pill" data-bar></div></div>
+  <dl>
+    <div><dt>While you work</dt><dd>It is a thin line that clicks pass straight through.</dd></div>
+    <div><dt>In games and fullscreen</dt><dd>It hides and gives its shortcuts back until you leave.</dd></div>
+    <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd></dt><dd>Open the bar from the keyboard.</dd></div>
+    <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>R</kbd></dt><dd>Use the last style again.</dd></div>
+  </dl>
+</section>
+
+<section class="get" id="get">
+  <h2>Set it up</h2>
+  <ol>
+    <li><b>Run the installer.</b> It needs no administrator rights. It isn’t code-signed yet, so Windows may warn about an unknown publisher: choose More info, then Run anyway.</li>
+    <li><b>Pick a service</b> and paste your key, or choose the local model.</li>
+    <li><b>Hover the line</b> at the bottom of your screen.</li>
+  </ol>
+  <div class="act"><a class="btn" href="https://github.com/mariusbrugmann/ai-rewriter/releases/latest">Download for Windows</a><a href="https://github.com/mariusbrugmann/ai-rewriter#build-from-source">Build it from source</a></div>
+  <p class="fine">For Windows 10 and 11. It doesn’t work in terminal windows, or in apps you run as administrator.</p>
+</section>
 </main>
-<script>
-// On GitHub Pages (owner.github.io/repo) point the buttons at this repo's releases.
-(function(){
-  var m=location.hostname.match(/^([^.]+)\.github\.io$/), r=location.pathname.split('/')[1];
-  if(!m||!r) return;
-  var repo="https://github.com/"+m[1]+"/"+r;
-  document.getElementById('dl').href=repo+"/releases/latest";
-  document.getElementById('gh').href=repo;
-})();
-</script>
+
+<footer><span>AI Rewriter</span><a href="https://github.com/mariusbrugmann/ai-rewriter/issues">Report a problem</a><a href="OFL.txt">Font licence</a></footer>
 </body>
 </html>
