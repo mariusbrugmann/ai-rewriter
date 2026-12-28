@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      # Drives the real program over a real text box: highlight, rewrite, undo.
+      - name: End-to-end
+        run: cargo test --locked --test e2e_windows
+        env:
+          AIREWRITER_E2E: 1
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AI-Rewriter-exe
+          path: target/release/ai-rewriter.exe

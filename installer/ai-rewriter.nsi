@@ -1,15 +1,16 @@
 ; AI Rewriter installer (NSIS 3, Modern UI 2). Per-user: no admin rights, nothing outside your profile.
-; Build:  makensis -DVERSION=0.2.0 -DEXE=..\dist\AI-Rewriter.exe installer\ai-rewriter.nsi
+; Build:  cargo build --release && makensis -DVERSION=0.5.0 installer/ai-rewriter.nsi
+; Paths are relative to this folder. Pass -DEXE=... for another build of the program.
 
 Unicode true
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.5.0"
 !endif
 !ifndef EXE
-  !define EXE "..\dist\AI-Rewriter.exe"
+  !define EXE "..\target\release\ai-rewriter.exe"
 !endif
 !ifndef OUT
-  !define OUT "..\dist\AI-Rewriter-Setup-${VERSION}.exe"
+  !define OUT "..\AI-Rewriter-Setup-${VERSION}.exe"
 !endif
 
 !define APPNAME   "AI Rewriter"
@@ -122,6 +123,18 @@ LangString DESC_Desktop ${LANG_DANISH}  "Opret en genvej på skrivebordet."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup} $(DESC_Startup)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} $(DESC_Desktop)
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; Updating must not switch "Start with Windows" back on for someone who turned it off.
+Function .onInit
+  ReadRegStr $0 HKCU "Software\AIRewriter" "InstallDir"
+  StrCmp $0 "" done
+  ReadRegStr $1 HKCU "${RUNKEY}" "AIRewriter"
+  StrCmp $1 "" 0 done
+  SectionGetFlags ${SecStartup} $2
+  IntOp $2 $2 & 0xFFFFFFFE
+  SectionSetFlags ${SecStartup} $2
+  done:
+FunctionEnd
 
 ; ---------------------------------------------------------------- uninstall
 

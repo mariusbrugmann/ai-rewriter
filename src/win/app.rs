@@ -3,12 +3,13 @@
 
 use super::accent;
 use super::bar::{self, with_bar, WM_BAR_MENU, WM_BAR_STYLE};
+use super::edit::{self, Undo};
 use super::settings;
 use super::sys::*;
 use crate::core::{self, Client, Config, RewriteError};
 use crate::logic::*;
 use crate::render::{Fonts, Mode, Painter};
-use crate::theme::{self, Palette, Rgb};
+use crate::theme::{self, Palette};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,7 +25,13 @@ const WM_WAKE: u32 = WM_APP + 10;
 const WM_TRAY: u32 = WM_APP + 11;
 pub const WM_SAVE: u32 = WM_APP + 12;
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 13;
+const WM_UNDO_OVER: u32 = WM_APP + 14;
 const T_TICK: usize = 100;
+const HK_REWRITE: i32 = 1;
+const HK_SHOW: i32 = 2;
+const HK_UNDO: i32 = 3;
+/// Seconds after which a rewrite is no longer ours to undo.
+const UNDO_FOR: f64 = 300.0;
 const ID_SETTINGS: usize = 1;
 const ID_PAUSE: usize = 2;
 const ID_QUIT: usize = 3;
@@ -36,13 +43,10 @@ pub fn mono() -> f64 {
 
 // ── worker → UI events ──
 
-#[allow(dead_code)]
 enum UiEvent {
     Busy,
-    Done,
+    Done(Undo),
     Error(String),
-    Notify(String),
-    OpenSettings,
 }
 static EVENTS: Mutex<Vec<UiEvent>> = Mutex::new(Vec::new());
 static CONTROLLER: AtomicIsize = AtomicIsize::new(0);
@@ -64,6 +68,10 @@ struct Shared {
     watch: Mutex<TypingWatch>,
     poller_on: AtomicBool,
     quit: AtomicBool,
+    /// Watch for clicks and typing after a rewrite (see `App::undo`).
+    undo_watch: AtomicBool,
+    undo_moved: AtomicBool,
+    undo_edited: AtomicBool,
 }
 
 struct App {
@@ -81,6 +89,9 @@ struct App {
     palette: Palette,
     tray_icon: HICON,
     controller: isize,
+    /// The last rewrite, for as long as Ctrl+Z should take it back.
+    undo: Option<(Undo, f64)>,
+    undo_key: bool,
 }
 
 thread_local! {
@@ -147,6 +158,9 @@ pub fn run() -> i32 {
             watch: Mutex::new(TypingWatch::default()),
             poller_on: AtomicBool::new(true),
             quit: AtomicBool::new(false),
+            undo_watch: AtomicBool::new(false),
+            undo_moved: AtomicBool::new(false),
+            undo_edited: AtomicBool::new(false),
         });
         let mut app = App {
             cfg,
@@ -163,8 +177,11 @@ pub fn run() -> i32 {
             palette,
             tray_icon: tray_icon_for(&palette),
             controller: c,
+            undo: None,
+            undo_key: false,
         };
         app.load_hotkeys();
+        app.sync_poller();
         let first_run_needs_settings = !app.cfg.has_key();
         let first_run = !app.cfg.first_run_done;
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -206,7 +223,7 @@ fn spawn_poller(shared: Arc<Shared>) {
                 let read = |vk: u16| is_down(vk);
                 for ev in poller.step(&read) {
                     let now = mono();
-                    let mut w = shared.watch.lock().unwrap();
+                    let mut w = shared.watch.lock().unwrap_or_else(|e| e.into_inner());
                     match ev {
                         KeyEvent::Char => w.char(now),
                         KeyEvent::Backspace => w.backspace(now),
@@ -215,6 +232,19 @@ fn spawn_poller(shared: Arc<Shared>) {
                 }
             } else {
                 poller.clear();
+            }
+            if shared.undo_watch.load(Ordering::Relaxed) {
+                match undo_activity(&is_down) {
+                    Activity::None => {}
+                    Activity::Moved => shared.undo_moved.store(true, Ordering::Relaxed),
+                    Activity::Edited => {
+                        shared.undo_edited.store(true, Ordering::Relaxed);
+                        shared.undo_watch.store(false, Ordering::Relaxed);
+                        unsafe {
+                            let _ = PostMessageW(Some(hwnd(CONTROLLER.load(Ordering::Relaxed))), WM_UNDO_OVER, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -275,7 +305,10 @@ fn show_menu(c: isize, x: i32, y: i32, above: bool) {
                 with_app(|a| a.open_settings(false));
             }
             ID_PAUSE => {
-                with_app(|a| a.paused = !a.paused);
+                with_app(|a| {
+                    a.paused = !a.paused;
+                    a.sync_poller();
+                });
             }
             ID_QUIT => quit(c),
             _ => {}
@@ -287,7 +320,9 @@ fn quit(c: isize) {
     with_app(|a| {
         a.shared.quit.store(true, Ordering::Relaxed);
         a.unregister_hotkeys();
+        a.drop_undo();
     });
+    edit::clip_return();
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid(c));
         PostQuitMessage(0);
@@ -299,7 +334,7 @@ fn quit(c: isize) {
 impl App {
     fn load_hotkeys(&mut self) {
         self.items.clear();
-        let specs = [(1, "hotkey_rewrite", true), (2, "hotkey_show", false)];
+        let specs = [(HK_REWRITE, "hotkey_rewrite", true), (HK_SHOW, "hotkey_show", false)];
         for (id, name, is_rewrite) in specs {
             let def = core::Config::default();
             let text = if is_rewrite { self.cfg.hotkey_rewrite.clone() } else { self.cfg.hotkey_show.clone() };
@@ -338,15 +373,71 @@ impl App {
 
     fn set_game_mode(&mut self, on: bool) {
         self.game_mode = on;
+        self.drop_undo();
         if on { self.unregister_hotkeys() } else { self.register_hotkeys() }
-        self.shared.poller_on.store(!on, Ordering::Relaxed);
+        self.sync_poller();
         with_bar(|b| b.set_suppressed(on));
-        self.shared.watch.lock().unwrap().reset();
+        self.shared.watch.lock().unwrap_or_else(|e| e.into_inner()).reset();
+    }
+
+    /// Typing is only counted while the pulse that needs it is switched on.
+    fn sync_poller(&self) {
+        self.shared.poller_on.store(!self.game_mode && !self.paused && self.cfg.reminder_enabled, Ordering::Relaxed);
+    }
+
+    // Ctrl+Z is claimed only between a rewrite and your next keystroke, and only while the
+    // window it happened in is in front. Everywhere else it never passes through this app.
+
+    fn offer_undo(&mut self, u: Undo) {
+        self.shared.undo_moved.store(false, Ordering::Relaxed);
+        self.shared.undo_edited.store(false, Ordering::Relaxed);
+        self.undo = Some((u, mono()));
+        self.sync_undo(foreground());
+    }
+    fn drop_undo(&mut self) {
+        self.undo = None;
+        self.sync_undo(0);
+    }
+    fn sync_undo(&mut self, fg: isize) {
+        if self.undo.as_ref().is_some_and(|(_, at)| mono() - at > UNDO_FOR) || self.shared.undo_edited.load(Ordering::Relaxed) {
+            self.undo = None;
+        }
+        let want = self.undo.as_ref().is_some_and(|(u, _)| u.target == fg);
+        if !want && self.undo.is_some() {
+            self.shared.undo_moved.store(true, Ordering::Relaxed);
+        }
+        self.shared.undo_watch.store(want, Ordering::Relaxed);
+        if want == self.undo_key {
+            return;
+        }
+        let ctl = Some(hwnd(self.controller));
+        unsafe {
+            if want {
+                self.undo_key = RegisterHotKey(ctl, HK_UNDO, HOT_KEY_MODIFIERS(MOD_CONTROL), b'Z' as u32).is_ok();
+            } else {
+                let _ = UnregisterHotKey(ctl, HK_UNDO);
+                self.undo_key = false;
+            }
+        }
+    }
+    fn start_undo(&mut self) {
+        let fg = foreground();
+        self.sync_undo(fg); // forgets it if you typed or left in the last moment
+        let undo = self.undo.take().filter(|(u, _)| u.target == fg);
+        self.sync_undo(0);
+        match undo {
+            Some((u, _)) if !self.shared.busy.swap(true, Ordering::SeqCst) => {
+                let (shared, moved) = (self.shared.clone(), self.shared.undo_moved.load(Ordering::Relaxed));
+                std::thread::spawn(move || do_undo(shared, u, moved));
+            }
+            _ => edit::tap_undo(), // not ours after all: pass the key on
+        }
     }
 
     fn tick(&mut self) {
         let fg = foreground();
-        if fg != 0 && !is_own_window(fg) {
+        self.sync_undo(fg);
+        if fg != 0 && !is_own_window(fg) && !is_taskbar(fg) {
             self.shared.target.store(fg, Ordering::Relaxed);
         }
         let fullscreen = self.cfg.pause_in_fullscreen && is_fullscreen(fg);
@@ -369,7 +460,7 @@ impl App {
             return;
         }
         let now = mono();
-        let mut watch = self.shared.watch.lock().unwrap();
+        let mut watch = self.shared.watch.lock().unwrap_or_else(|e| e.into_inner());
         if !watch.ready(now, self.cfg.min_chars) {
             return;
         }
@@ -382,7 +473,7 @@ impl App {
         with_bar(|b| b.nudge());
     }
 
-    fn start_rewrite(&mut self, style: &str) {
+    fn start_rewrite(&mut self, style: &str, hotkey: Option<u16>) {
         if self.shared.busy.load(Ordering::Relaxed) {
             return;
         }
@@ -393,7 +484,9 @@ impl App {
         }
         self.last_style = style.to_string();
         let (cfg, client, shared, style) = (self.cfg.clone(), self.client.clone(), self.shared.clone(), style.to_string());
-        std::thread::spawn(move || do_rewrite(cfg, client, shared, &style));
+        self.drop_undo();
+        self.shared.busy.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || do_rewrite(cfg, client, shared, &style, hotkey));
     }
 
     fn open_settings(&mut self, welcome: bool) {
@@ -408,7 +501,18 @@ impl App {
         let had_key = cfg.has_key();
         let mut cfg = cfg;
         cfg.first_run_done = true;
+        // Shortcuts are edited in config.json, not in the window: keep what the file says.
+        let on_disk = core::load_config();
+        cfg.hotkey_rewrite = on_disk.hotkey_rewrite;
+        cfg.hotkey_show = on_disk.hotkey_show;
         self.cfg = cfg;
+        self.unregister_hotkeys();
+        self.load_hotkeys();
+        self.warned_hotkeys = false;
+        if !self.game_mode {
+            self.register_hotkeys();
+        }
+        self.sync_poller();
         if let Err(e) = core::save_config(&self.cfg) {
             core::log(&format!("save config failed: {e}"));
             notify("Couldn't save your settings. See log.txt in %APPDATA%\\AIRewriter.");
@@ -421,6 +525,9 @@ impl App {
 
     fn refresh_theme(&mut self) {
         let p = current_palette();
+        if let Some(s) = self.settings {
+            settings::retheme(s, &p); // follows the apps theme, which can change on its own
+        }
         if p == self.palette {
             return;
         }
@@ -434,106 +541,52 @@ impl App {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &n);
             let _ = DestroyIcon(old);
         }
-        if let Some(s) = self.settings {
-            settings::retheme(s, &p);
-        }
     }
 }
 
-// ── the rewrite itself (worker thread) ──
-
-fn wait_modifiers_released() {
-    let end = Instant::now() + Duration::from_millis(1500);
-    while Instant::now() < end && modifiers_down() {
-        std::thread::sleep(Duration::from_millis(30));
-    }
-}
-
-fn copy_selection() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let sentinel = format!("airewriter-{:x}-{:x}", std::process::id(), nanos);
-    clip_set(&sentinel);
-    send_combo(&[crate::logic::VK_CONTROL], b'C' as u16);
-    let end = Instant::now() + Duration::from_millis(800);
-    while Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(50));
-        let t = clip_get();
-        if t != sentinel {
-            return t;
-        }
-    }
-    String::new()
-}
-
-/// Selected text, or - if nothing is selected - everything in the box.
-fn grab_text(auto_selected: &mut bool) -> String {
-    let text = copy_selection();
-    if !text.trim().is_empty() {
-        return text;
-    }
-    send_combo(&[crate::logic::VK_CONTROL], b'A' as u16);
-    *auto_selected = true;
-    std::thread::sleep(Duration::from_millis(120));
-    copy_selection()
-}
+// ── workers ──
 
 struct BusyGuard(Arc<Shared>);
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::SeqCst);
+        if std::thread::panicking() {
+            edit::clip_return();
+            push(UiEvent::Error("Something went wrong. Try again.".into()));
+        }
+        self.0.watch.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        self.0.busy.store(false, Ordering::SeqCst); // cleared even if the worker panics
     }
 }
 
-fn do_rewrite(cfg: Config, client: Arc<Client>, shared: Arc<Shared>, style: &str) {
-    if shared.busy.swap(true, Ordering::SeqCst) {
-        return;
+fn do_rewrite(cfg: Config, client: Arc<Client>, shared: Arc<Shared>, style: &str, hotkey: Option<u16>) {
+    let _guard = BusyGuard(shared.clone());
+    let fg = foreground();
+    if fg != 0 && !is_own_window(fg) && !is_taskbar(fg) {
+        shared.target.store(fg, Ordering::Relaxed);
     }
-    let _guard = BusyGuard(shared.clone()); // busy is cleared even if something panics
-    let old_clip = clip_get();
-    let mut auto_selected = false;
-
-    let result: Result<(), RewriteError> = (|| {
-        let fg = foreground();
-        if fg != 0 && !is_own_window(fg) {
-            shared.target.store(fg, Ordering::Relaxed);
-        } else if shared.target.load(Ordering::Relaxed) != 0 {
-            focus_window(shared.target.load(Ordering::Relaxed));
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let target = shared.target.load(Ordering::Relaxed);
-        if target == 0 {
-            return Err(RewriteError::new("Click in the text box you want to rewrite first."));
-        }
-        if BLOCKED_APPS.contains(&process_name(target).as_str()) {
-            return Err(RewriteError::new("AI Rewriter doesn't work in terminal windows."));
-        }
+    let target = shared.target.load(Ordering::Relaxed);
+    let result = if target == 0 {
+        Err(RewriteError::new("Click in the text box you want to rewrite first."))
+    } else if BLOCKED_APPS.contains(&process_name(target).as_str()) {
+        Err(RewriteError::new("AI Rewriter doesn't work in terminal windows."))
+    } else {
         push(UiEvent::Busy);
-        wait_modifiers_released();
-        let text = grab_text(&mut auto_selected);
-        if text.trim().is_empty() {
-            return Err(RewriteError::new("Couldn't find any text to rewrite. Click in the text box first."));
+        edit::rewrite(&cfg, &client, target, style, hotkey)
+    };
+    match result {
+        Ok(undo) => push(UiEvent::Done(undo)),
+        Err(e) => {
+            edit::log_failure(&e);
+            push(UiEvent::Error(e.message));
         }
-        let new_text = client.rewrite(&text, style, &cfg)?;
-        clip_set(&new_text);
-        std::thread::sleep(Duration::from_millis(80));
-        send_combo(&[crate::logic::VK_CONTROL], b'V' as u16);
-        std::thread::sleep(Duration::from_millis(400));
-        push(UiEvent::Done);
-        Ok(())
-    })();
+    }
+}
 
-    if let Err(e) = result {
-        if auto_selected {
-            // we selected everything ourselves: un-select so typing doesn't wipe it
-            send_combo(&[crate::logic::VK_CONTROL], crate::logic::VK_END);
-        }
-        if e.status.is_none() && e.message.starts_with("Something") {
-            core::log(&format!("rewrite failed: {e}"));
-        }
+fn do_undo(shared: Arc<Shared>, undo: Undo, moved: bool) {
+    let _guard = BusyGuard(shared);
+    if let Err(e) = edit::undo(&undo, moved) {
         push(UiEvent::Error(e.message));
     }
-    clip_set(&old_clip);
-    shared.watch.lock().unwrap().reset();
 }
 
 // ── window procedure ──
@@ -550,15 +603,19 @@ unsafe extern "system" fn ctl_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_HOTKEY => {
-            match wp.0 {
-                1 => {
+            match wp.0 as i32 {
+                HK_REWRITE => {
                     with_app(|a| {
                         let s = a.last_style.clone();
-                        a.start_rewrite(&s)
+                        let vk = a.items.iter().find(|i| i.0 == HK_REWRITE).map(|i| i.3 as u16);
+                        a.start_rewrite(&s, vk)
                     });
                 }
-                2 => {
+                HK_SHOW => {
                     with_bar(|b| b.peek(4000.0));
+                }
+                HK_UNDO => {
+                    with_app(|a| a.start_undo());
                 }
                 _ => {}
             }
@@ -569,17 +626,18 @@ unsafe extern "system" fn ctl_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             for ev in events {
                 match ev {
                     UiEvent::Busy => { with_bar(|b| b.set_busy()); }
-                    UiEvent::Done => { with_bar(|b| b.set_done()); }
+                    UiEvent::Done(u) => {
+                        with_app(|a| a.offer_undo(u));
+                        with_bar(|b| b.set_done());
+                    }
                     UiEvent::Error(m) => { with_bar(|b| b.set_error(&m)); }
-                    UiEvent::Notify(m) => notify(&m),
-                    UiEvent::OpenSettings => { with_app(|a| a.open_settings(false)); }
                 }
             }
             LRESULT(0)
         }
         WM_BAR_STYLE => {
             if let Some(Some(key)) = with_bar(|b| b.chip_key(wp.0)) {
-                with_app(|a| a.start_rewrite(&key));
+                with_app(|a| a.start_rewrite(&key, None));
             }
             LRESULT(0)
         }
@@ -603,6 +661,10 @@ unsafe extern "system" fn ctl_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             if let Some((cfg, start, welcome)) = settings::take_saved() {
                 with_app(|a| a.save_settings(cfg, start, welcome));
             }
+            LRESULT(0)
+        }
+        WM_UNDO_OVER => {
+            with_app(|a| a.sync_undo(foreground()));
             LRESULT(0)
         }
         WM_SETTINGS_CLOSED => {
@@ -633,5 +695,3 @@ fn taskbar_created() -> u32 {
     static M: OnceLock<u32> = OnceLock::new();
     *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
-
-pub fn _unused(_: Rgb) {}
