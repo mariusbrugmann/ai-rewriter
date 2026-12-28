@@ -43,8 +43,11 @@ mod e2e {
     static PASTE_DELAY: AtomicU64 = AtomicU64::new(0);
     static LOCK_AFTER_COPY: AtomicU64 = AtomicU64::new(0);
     static LINE_COPY: AtomicBool = AtomicBool::new(false);
-    /// 0 = normal, 1 = Ctrl+Z ignored, 2 = needs two presses (first only removes the paste)
+    /// 0 = normal, 1 = Ctrl+Z ignored, 2 = needs two presses (first only removes the paste),
+    /// 3 = brings the old text back but leaves the pasted text behind it, 4 = same with the
+    /// caret after both
     static UNDO: AtomicU64 = AtomicU64::new(0);
+    static REPLACED: Mutex<(usize, String)> = Mutex::new((0, String::new()));
     static UNDOS_SEEN: AtomicU64 = AtomicU64::new(0);
     // mock AI
     static AI_DELAY: AtomicU64 = AtomicU64::new(0);
@@ -117,6 +120,9 @@ mod e2e {
                 b'V' => {
                     ms(PASTE_DELAY.load(SeqCst));
                     if let Ok(t) = clipboard_win::get_clipboard_string() {
+                        let (a, b) = selection(hw);
+                        let all: Vec<u16> = text_of(hw).encode_utf16().collect();
+                        *REPLACED.lock().unwrap() = (a, String::from_utf16_lossy(&all[a..b]));
                         send(hw, 0xC2, 1, wide(&t).as_ptr() as isize);
                     }
                     return LRESULT(0);
@@ -126,6 +132,18 @@ mod e2e {
                     match UNDO.load(SeqCst) {
                         0 => {
                             send(hw, 0xC7, 0, 0);
+                        }
+                        3 | 4 if UNDOS_SEEN.load(SeqCst) == 1 => {
+                            let (at, old) = REPLACED.lock().unwrap().clone();
+                            send(hw, 0xB1, at, at as isize);
+                            send(hw, 0xC2, 1, wide(&old).as_ptr() as isize);
+                            let end = at + old.encode_utf16().count();
+                            if UNDO.load(SeqCst) == 3 {
+                                send(hw, 0xB1, at, end as isize);
+                            } else {
+                                let end = end + REPLY.lock().unwrap().len();
+                                send(hw, 0xB1, end, end as isize);
+                            }
                         }
                         2 if UNDOS_SEEN.load(SeqCst) == 1 => {
                             send(hw, WM_SETTEXT, 0, wide("").as_ptr() as isize);
@@ -351,8 +369,10 @@ mod e2e {
             ms(1500);
             undo();
             expect_text("one two three")?;
-            ms(2500);
-            expect_text("one two three")
+            ms(3500);
+            expect_text("one two three")?;
+            let sel = selection(h(&EDIT));
+            check(sel.0 == sel.1 || sel == (4, 7), || format!("selection was left at {sel:?}"))
         }),
         ("undo_right_away", || {
             setup("one two three", None, "ALL NEW");
@@ -387,6 +407,33 @@ mod e2e {
             UNDO.store(2, SeqCst);
             hotkey();
             expect_text("ALL NEW")?;
+            ms(1500);
+            undo();
+            expect_text("one two three")
+        }),
+        ("undo_half_done_highlight", || {
+            setup("one two three", Some((4, 7)), "TWO!");
+            UNDO.store(3, SeqCst);
+            hotkey();
+            expect_text("one TWO! three")?;
+            ms(1500);
+            undo();
+            expect_text("one two three")
+        }),
+        ("undo_half_done_whole_box", || {
+            setup("one two three", None, "ALL NEW");
+            UNDO.store(3, SeqCst);
+            hotkey();
+            expect_text("ALL NEW")?;
+            ms(1500);
+            undo();
+            expect_text("one two three")
+        }),
+        ("undo_half_done_caret_at_the_end", || {
+            setup("one two three", Some((4, 7)), "TWO!");
+            UNDO.store(4, SeqCst);
+            hotkey();
+            expect_text("one TWO! three")?;
             ms(1500);
             undo();
             expect_text("one two three")

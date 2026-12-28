@@ -276,7 +276,9 @@ pub fn undo(u: &Undo, moved: bool) -> Result<(), RewriteError> {
 fn check_whole(u: &Undo, moved: bool) -> Result<(), RewriteError> {
     select_all(u.target);
     let repair = match copy_selection(u.target) {
-        Copied::Text(t) => same_text(&t, &u.pasted) && !same_text(&t, &u.original),
+        // still there: undo did nothing, or brought the original back *next to* the rewrite,
+        // which is what classic Windows text boxes do
+        Copied::Text(t) => to_lf(&t).contains(&to_lf(&u.pasted)) && !same_text(&t, &u.original),
         Copied::Nothing => !moved, // first undo step only removed the rewrite
         Copied::NotText => false,
     };
@@ -288,15 +290,19 @@ fn check_whole(u: &Undo, moved: bool) -> Result<(), RewriteError> {
 }
 
 fn check_part(u: &Undo, moved: bool) -> Result<(), RewriteError> {
+    let put_back = || paste(u.target, &u.original).map_err(|_| cant_undo());
     // Most apps re-select the text they brought back.
     if copied_is(u.target, &u.original) {
-        return Ok(());
+        return if rewrite_follows(u) { put_back() } else { Ok(()) };
     }
     if !moved {
         if select_back(u.target, &u.pasted) {
-            return paste(u.target, &u.original).map_err(|_| cant_undo());
+            return if original_precedes(u) || copied_is(u.target, &u.pasted) { put_back() } else { Err(cant_undo()) };
         }
         if select_back(u.target, &u.original) {
+            if rewrite_follows(u) {
+                return put_back();
+            }
             send_combo(&[], VK_RIGHT);
             return Ok(());
         }
@@ -306,6 +312,50 @@ fn check_part(u: &Undo, moved: bool) -> Result<(), RewriteError> {
     let still_there = matches!(copy_selection(u.target), Copied::Text(t) if to_lf(&t).contains(&to_lf(&u.pasted)));
     send_combo(&[VK_CONTROL], VK_END);
     if still_there { Err(cant_undo()) } else { Ok(()) }
+}
+
+/// The same with the rewrite selected: is the original already back, right in front of it?
+fn original_precedes(u: &Undo) -> bool {
+    let (pasted, both) = (to_lf(&u.pasted), to_lf(&format!("{}{}", u.original, u.pasted)));
+    let n = caret_steps(&u.original);
+    if n > 3000 {
+        return false;
+    }
+    send_repeat(VK_SHIFT, VK_LEFT, n);
+    wait_until_idle(u.target, 3000);
+    ms(40);
+    let Copied::Text(t) = copy_selection(u.target) else { return false };
+    let t = to_lf(&t);
+    if t == both {
+        return true;
+    }
+    if let Some(extra) = t.strip_suffix(pasted.as_str()) {
+        send_repeat(VK_SHIFT, VK_RIGHT, caret_steps(extra));
+        wait_until_idle(u.target, 3000);
+    }
+    false
+}
+
+/// With the original selected: is the rewrite still there, right behind it? (Half an undo.)
+/// If so both end up selected; if not, the selection is put back as it was.
+fn rewrite_follows(u: &Undo) -> bool {
+    let (original, both) = (to_lf(&u.original), to_lf(&format!("{}{}", u.original, u.pasted)));
+    let n = caret_steps(&u.pasted);
+    if n == 0 || n > 3000 {
+        return false;
+    }
+    send_repeat(VK_SHIFT, VK_RIGHT, n);
+    wait_until_idle(u.target, 3000);
+    ms(40);
+    let Copied::Text(t) = copy_selection(u.target) else { return false };
+    let t = to_lf(&t);
+    if t == both {
+        return true;
+    }
+    if let Some(extra) = t.strip_prefix(original.as_str()) {
+        send_repeat(VK_SHIFT, VK_LEFT, caret_steps(extra));
+    }
+    false
 }
 
 fn cant_undo() -> RewriteError {
@@ -319,6 +369,7 @@ fn select_back(target: isize, want: &str) -> bool {
         return false;
     }
     let want = to_lf(want);
+    let mut taken = 0;
     // Apps disagree on how many steps an emoji takes, so correct the count from what was copied.
     for _ in 0..4 {
         send_repeat(VK_SHIFT, VK_LEFT, n);
@@ -326,6 +377,7 @@ fn select_back(target: isize, want: &str) -> bool {
         ms(40);
         let Copied::Text(t) = copy_selection(target) else { return false };
         let t = to_lf(&t);
+        taken = caret_steps(&t);
         if t == want {
             return true;
         }
@@ -334,7 +386,8 @@ fn select_back(target: isize, want: &str) -> bool {
         }
         n = caret_steps(&want[..want.len() - t.len()]);
     }
-    send_combo(&[], VK_RIGHT); // collapse back to where the caret was
+    // Walk the selection back to nothing. (A plain arrow key collapses it differently per app.)
+    send_repeat(VK_SHIFT, VK_RIGHT, taken);
     false
 }
 
