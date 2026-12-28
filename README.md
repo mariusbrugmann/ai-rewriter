@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><b>Download for Windows</b></a> &nbsp;·&nbsp;
+  <a href="https://mariusbrugmann.github.io/ai-rewriter/"><b>Website and demo</b></a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#providers">AI services</a> &nbsp;·&nbsp;
   <a href="#build-from-source">Build</a>
